@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Study Duel</title>
+<meta name="theme-color" content="#161432">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Duel">
+<link rel="manifest" id="manifest">
+<link rel="apple-touch-icon" id="touchicon">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,800&display=swap">
+<style>
+:root { --bg: #161432; --ink: #f3f1ff; --a: #8ea2ff; --b: #ff8a5c; color-scheme: dark; }
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+body { background: var(--bg); color: var(--ink); font-family: 'Bricolage Grotesque', system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+main { max-width: 440px; min-height: 100vh; min-height: 100dvh; margin: auto; display: flex; flex-direction: column; justify-content: space-between; gap: 32px;
+  padding: calc(16px + env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom)); }
+header, .scores { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+h1 { font-size: 2.5rem; line-height: 1.05; font-weight: 800; overflow-wrap: anywhere; }
+.rope { display: flex; height: 72px; margin: 24px 0 12px; background: var(--b); border-radius: 6px; overflow: hidden; }
+#fill { width: 50%; background: var(--a); border-right: 6px solid var(--ink); transition: width .5s; }
+.scores div:last-child { text-align: right; }
+.scores strong { display: block; font-size: 2rem; }
+.t0 { color: var(--a); } .t1 { color: var(--b); }
+.timer { text-align: center; }
+time { display: block; font-size: clamp(3.5rem, 19vw, 5.2rem); font-weight: 800; margin-bottom: 12px; }
+button { font: 800 1.25rem 'Bricolage Grotesque', system-ui, sans-serif; border: 0; border-radius: 10px; padding: 22px; width: 100%; color: var(--bg); cursor: pointer; touch-action: manipulation; }
+button:disabled { opacity: .5; }
+button:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+.p0 { background: var(--a); } .p1 { background: var(--b); }
+.link { width: auto; padding: 8px; background: none; color: var(--ink); font-size: .9rem; text-decoration: underline; }
+#picker { justify-content: center; gap: 16px; }
+p { margin-top: 12px; }
+@media (prefers-reduced-motion: reduce) { #fill { transition: none; } }
+</style>
+</head>
+<body>
+<main id="picker" hidden>
+  <h1>Who are you?</h1>
+  <button class="p0" id="pick0"></button>
+  <button class="p1" id="pick1"></button>
+</main>
+
+<main id="dash" hidden>
+  <header><span id="me"></span><button class="link" id="switch">Switch user</button></header>
+  <section aria-live="polite">
+    <h1 id="lead">Loading</h1>
+    <div class="rope"><div id="fill"></div></div>
+    <div class="scores">
+      <div class="t0"><strong id="score0">–</strong><span id="name0"></span></div>
+      <div class="t1"><strong id="score1">–</strong><span id="name1"></span></div>
+    </div>
+  </section>
+  <section class="timer">
+    <time id="clock">00:00:00</time>
+    <button id="toggle">Start session</button>
+    <p id="error" role="alert"></p>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const CONFIG = {
+  SUPABASE_URL: 'https://gprznuwshyddvjfuyymd.supabase.co/rest/v1/',
+  SUPABASE_ANON_KEY: 'sb_publishable_ueb6Bpo_sXBwZWRFQMTPDQ_PUN0LyXp',
+  PLAYERS: ['Prime', 'Bhattachary'],
+  TIMEZONE: 'Europe/Amsterdam' // must match the SQL function
+};
+
+// ---------- home screen icon + manifest ----------
+function icon(size) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  const box = (color, x, w) => { g.fillStyle = color; g.fillRect(x * size, .38 * size, w * size, .24 * size); };
+  g.fillStyle = '#161432'; g.fillRect(0, 0, size, size);
+  box('#8ea2ff', .18, .4); box('#ff8a5c', .58, .24);
+  return c.toDataURL('image/png');
+}
+const here = location.origin + location.pathname;
+document.getElementById('touchicon').href = icon(180);
+document.getElementById('manifest').href = 'data:application/manifest+json,' + encodeURIComponent(JSON.stringify({
+  name: 'Study Duel', short_name: 'Duel', display: 'standalone',
+  start_url: here, scope: new URL('.', here).href,
+  background_color: '#161432', theme_color: '#161432',
+  icons: [192, 512].map(n => ({ src: icon(n), sizes: n + 'x' + n, type: 'image/png' }))
+}));
+
+// ---------- app ----------
+const $ = id => document.getElementById(id);
+const PLAYERS = CONFIG.PLAYERS;
+let db = null;
+try { db = window.supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY); } catch (e) {}
+
+let me = localStorage.getItem('me');
+if (!PLAYERS.includes(me)) me = null;
+let rows = null, busy = false, error = '';
+
+const read = key => Number(localStorage.getItem(key + ':' + me)) || 0;
+const write = (key, v) => localStorage.setItem(key + ':' + me, v);
+const drop = key => localStorage.removeItem(key + ':' + me);
+
+function weekStart() {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: CONFIG.TIMEZONE }).format(new Date());
+  const d = new Date(today + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return d.toISOString().slice(0, 10);
+}
+function short(s) {
+  if (s < 60) return s + 's';
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? h + 'h ' + m + 'm' : m + 'm';
+}
+const clock = s => [s / 3600, (s % 3600) / 60, s % 60]
+  .map(n => String(Math.floor(n)).padStart(2, '0')).join(':');
+
+function render() {
+  $('picker').hidden = !!me;
+  $('dash').hidden = !me;
+  if (!me) return;
+
+  const week = weekStart();
+  const totals = PLAYERS.map(p => rows?.find(r => r.name === p && r.week_start === week)?.weekly_seconds ?? 0);
+  const [a, b] = totals;
+  const lead = a >= b ? 0 : 1;
+
+  $('me').textContent = me;
+  $('lead').textContent = !rows ? 'Loading' : a === b ? 'Dead even' : PLAYERS[lead] + ' +' + short(Math.abs(a - b)) + ' ahead';
+  $('lead').className = rows && a !== b ? 't' + lead : '';
+  $('fill').style.width = (a + b ? Math.min(92, Math.max(8, a / (a + b) * 100)) : 50) + '%';
+  totals.forEach((t, i) => $('score' + i).textContent = rows ? short(t) : '–');
+
+  const start = read('start'), pending = read('pending');
+  $('clock').textContent = clock(start ? Math.max(0, Math.floor((Date.now() - start) / 1000)) : pending);
+  $('toggle').textContent = busy ? 'Saving' : pending ? 'Retry save' : start ? 'Finish session' : 'Start session';
+  $('toggle').className = 'p' + PLAYERS.indexOf(me);
+  $('toggle').disabled = $('switch').disabled = busy;
+  $('error').textContent = error;
+}
+
+async function load() {
+  if (!db) { error = 'Cannot connect. Check CONFIG and your internet, then reopen.'; return render(); }
+  const res = await db.from('study_totals').select('name, weekly_seconds, week_start').in('name', PLAYERS);
+  if (res.error) error = 'Could not load scores. Reopen the app to retry.';
+  else { rows = res.data; error = ''; }
+  render();
+}
+
+async function save() {
+  if (!db) return load();
+  busy = true; render();
+  const res = await db.rpc('add_study_seconds', { p_name: me, p_seconds: read('pending') });
+  if (res.error) error = 'Session not saved. It is kept on this device, so tap Retry save.';
+  else { drop('pending'); await load(); }
+  busy = false; render();
+}
+
+$('toggle').onclick = () => {
+  if (read('pending')) return save();
+  const start = read('start');
+  if (!start) { write('start', Date.now()); return render(); }
+  const secs = Math.floor((Date.now() - start) / 1000);
+  drop('start');
+  if (secs < 1) return render();
+  write('pending', secs);
+  save();
+};
+
+PLAYERS.forEach((p, i) => {
+  $('name' + i).textContent = $('pick' + i).textContent = p;
+  $('pick' + i).onclick = () => { me = p; localStorage.setItem('me', p); render(); load(); };
+});
+$('switch').onclick = () => { me = null; error = ''; localStorage.removeItem('me'); render(); };
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') { render(); load(); }
+});
+setInterval(render, 1000);
+render();
+load();
+</script>
+</body>
+</html>
